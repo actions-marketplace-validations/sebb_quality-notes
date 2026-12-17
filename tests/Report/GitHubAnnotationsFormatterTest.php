@@ -16,6 +16,7 @@ use Sebb\QualityNotes\Debt\ToolDebtSummary;
 use Sebb\QualityNotes\Diff\ComplexityDiff;
 use Sebb\QualityNotes\Diff\ComplexityItemDiff;
 use Sebb\QualityNotes\Diff\CoverageDiff;
+use Sebb\QualityNotes\Diff\CoverageDiffer;
 use Sebb\QualityNotes\Diff\DebtDiffer;
 use Sebb\QualityNotes\Diff\ItemChangeType;
 use Sebb\QualityNotes\Diff\ItemDiff;
@@ -331,6 +332,88 @@ final class GitHubAnnotationsFormatterTest extends TestCase
         self::assertStringContainsString('title=Cognitive complexity hotspot', $joined);
         self::assertStringContainsString('src/Changed.php', $joined);
         self::assertStringNotContainsString('src/Untouched.php', $joined);
+    }
+
+    public function testBaselineScopingExcludesUntouchedClassInMultiClassFile(): void
+    {
+        $baseCov = new CoverageSummary(
+            project: new ItemMetrics(20, 18),
+            items: [
+                'App\ClassA' => new ItemMetrics(10, 9),
+                'App\ClassB' => new ItemMetrics(10, 9),
+            ],
+        );
+        $currCov = new CoverageSummary(
+            project: new ItemMetrics(20, 17),
+            items: [
+                'App\ClassA' => new ItemMetrics(10, 8),
+                'App\ClassB' => new ItemMetrics(10, 9),
+            ],
+        );
+
+        $diff = new QualityDiff(
+            coverage: (new CoverageDiffer())->diff($currCov, $baseCov, 'abc1234'),
+            complexity: new ComplexityDiff(current: new ComplexitySummary(
+                new ComplexityProjectMetrics(2, 2, 2, 20, new ComplexityDistribution(20, 10.0, 20), new ComplexityDistribution(20, 10.0, 20, 2)),
+            )),
+            metadata: new SourceMetadata(
+                itemLocations: [
+                    'App\ClassA' => new ItemLocation('src/Multi.php', 5),
+                    'App\ClassB' => new ItemLocation('src/Multi.php', 50),
+                ],
+                cognitiveHotspots: [
+                    new MethodHotspot('App\ClassA', 'changedMethod', 'src/Multi.php', 12, 18.0),
+                    new MethodHotspot('App\ClassB', 'untouchedMethod', 'src/Multi.php', 60, 22.0),
+                ],
+            ),
+        );
+
+        $report = $this->createFormatter()->format($diff);
+        $joined = implode("\n", $report->lines);
+
+        self::assertStringContainsString('App\ClassA::changedMethod()', $joined);
+        self::assertStringNotContainsString('App\ClassB::untouchedMethod()', $joined);
+    }
+
+    public function testBaselineScopingMatchesWindowsBackslashFileLevelDebtKeys(): void
+    {
+        $baseDebt = new DebtSummary(tools: [
+            'phpstan' => new ToolDebtSummary(total: 2, items: [
+                'src\\Changed.php' => 1,
+                '.\\src\\Changed2.php' => 1,
+            ]),
+        ]);
+        $currDebt = new DebtSummary(tools: [
+            'phpstan' => new ToolDebtSummary(total: 5, items: [
+                'src\\Changed.php' => 3,
+                '.\\src\\Changed2.php' => 2,
+            ]),
+        ]);
+
+        $diff = new QualityDiff(
+            complexity: new ComplexityDiff(current: new ComplexitySummary(
+                new ComplexityProjectMetrics(3, 3, 3, 30, new ComplexityDistribution(3, 1.0, 1), new ComplexityDistribution(60, 20.0, 20, 3)),
+            )),
+            debt: (new DebtDiffer())->diff($currDebt, $baseDebt, 'abc1234'),
+            metadata: new SourceMetadata(
+                itemLocations: [
+                    'src\\Changed.php' => new ItemLocation('src/Changed.php', 1),
+                    '.\\src\\Changed2.php' => new ItemLocation('.\\src\\Changed2.php', 1),
+                ],
+                cognitiveHotspots: [
+                    new MethodHotspot('App\Changed', 'fn', 'src/Changed.php', 10, 20.0),
+                    new MethodHotspot('App\Changed2', 'fn', 'src/Changed2.php', 10, 20.0),
+                    new MethodHotspot('App\Untouched', 'fn', 'src/Untouched.php', 10, 20.0),
+                ],
+            ),
+        );
+
+        $report = $this->createFormatter()->format($diff);
+        $joined = implode("\n", $report->lines);
+
+        self::assertStringContainsString('App\Changed::fn()', $joined);
+        self::assertStringContainsString('App\Changed2::fn()', $joined);
+        self::assertStringNotContainsString('App\Untouched::fn()', $joined);
     }
 
     private function createFormatter(): GitHubAnnotationsFormatter
