@@ -92,6 +92,19 @@ final readonly class GitRepository
         return $sha !== '' ? $sha : null;
     }
 
+    public function getCurrentBranchName(): ?string
+    {
+        $process = $this->processRunner->run(['git', 'symbolic-ref', '--short', '-q', 'HEAD']);
+
+        if (!$process->isSuccessful()) {
+            return null;
+        }
+
+        $branch = trim($process->getOutput());
+
+        return $branch !== '' ? $branch : null;
+    }
+
     public function resolveMergeBase(string $baseRef, string $headRef): ?string
     {
         $process = $this->processRunner->run([
@@ -147,13 +160,17 @@ final readonly class GitRepository
     /**
      * @return list<array{commitSha: string, shortSha: string, committedAt: string, firstParentSha: ?string, subject: string}>
      */
-    public function listLog(string $revisionRange, ?int $limit): array
+    public function listLog(string $revisionRange, ?int $limit, bool $firstParentOnly = false): array
     {
         $command = [
             'git',
             'log',
             '--format=%H%x09%h%x09%cs%x09%P%x09%s',
         ];
+
+        if ($firstParentOnly) {
+            $command[] = '--first-parent';
+        }
 
         if ($limit !== null) {
             $command[] = '-n';
@@ -194,6 +211,57 @@ final readonly class GitRepository
         }
 
         return $rows;
+    }
+
+    /**
+     * @param list<string> $blobShas
+     *
+     * @return array<string, string>
+     */
+    public function readBlobsBatch(array $blobShas): array
+    {
+        $uniqueShas = array_values(array_unique($blobShas));
+        if ($uniqueShas === []) {
+            return [];
+        }
+
+        $process = $this->processRunner->run(
+            ['git', 'cat-file', '--batch'],
+            input: implode("\n", $uniqueShas) . "\n",
+        );
+
+        if (!$process->isSuccessful()) {
+            throw new RuntimeException(sprintf('Failed to read git blobs in batch: %s', $this->processRunner->extractError($process)));
+        }
+
+        return $this->parseCatFileBatchOutput($process->getOutput());
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function parseCatFileBatchOutput(string $raw): array
+    {
+        $blobs = [];
+        $offset = 0;
+        $length = strlen($raw);
+
+        while ($offset < $length && ($newlinePos = strpos($raw, "\n", $offset)) !== false) {
+            $header = substr($raw, $offset, $newlinePos - $offset);
+            $offset = $newlinePos + 1;
+            $parts = explode(' ', $header);
+            if (count($parts) !== 3 || preg_match('/^\d+$/', $parts[2]) !== 1) {
+                continue;
+            }
+
+            $size = (int) $parts[2];
+            if ($parts[1] === 'blob' && $offset + $size <= $length) {
+                $blobs[$parts[0]] = substr($raw, $offset, $size);
+            }
+            $offset += $size + 1;
+        }
+
+        return $blobs;
     }
 
     public function readFileAtCommit(string $commitSha, string $relativePath): ?string

@@ -103,13 +103,19 @@ final readonly class GitNotesStorage
         string $revisionRange = 'HEAD',
         string $notesRef = self::DEFAULT_NOTES_REF,
         bool $includeNotes = true,
+        bool $firstParentOnly = false,
     ): array {
-        return $this->syncService->getHistory($limit, $revisionRange, $notesRef, $includeNotes);
+        return $this->syncService->getHistory($limit, $revisionRange, $notesRef, $includeNotes, $firstParentOnly);
     }
 
     public function getRepositoryRoot(): string
     {
         return $this->repository->getRepositoryRoot();
+    }
+
+    public function getCurrentBranchName(): ?string
+    {
+        return $this->repository->getCurrentBranchName();
     }
 
     public function addWorktree(string $worktreePath, string $commitRef): void
